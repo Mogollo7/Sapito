@@ -284,7 +284,12 @@ app.get('/api/explorer/species', async (req, res) => {
         return res.status(422).json({ message: 'near debe ser lat,lon', error: { codigo: 'datos_invalidos', mensaje: 'near debe ser lat,lon', detalle: { campo: 'near' } } });
       }
       const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 4, 1), 20);
-      const { rows } = await pool.query(`
+      // Pedido 006: siempre `limit` especies del catálogo publicado (mientras haya con alguna coordenada), en dos grupos:
+      //  1) «observada»: tiene registros PÚBLICOS; distancia = al registro público más cercano (esta base).
+      //  2) «zona»: sin registros públicos; se completa con las del catálogo cuya zona de distribución (puntos de ocurrencia GBIF)
+      //     está más cerca; la calcula dataset-service (/publico/cercanas), que es quien tiene esos datos.
+      // Nunca sale una coordenada: solo la distancia, redondeada a 1 km. Si dataset-service no responde, se devuelven solo las observadas.
+      const { rows: observadas } = await pool.query(`
         WITH d AS (
           SELECT p.top_class AS nombre_cientifico, o.thumbnail_key,
                  6371 * 2 * ASIN(SQRT(POWER(SIN(RADIANS(o.lat - $1) / 2), 2)
@@ -294,10 +299,36 @@ app.get('/api/explorer/species', async (req, res) => {
         ), mejor AS (
           SELECT DISTINCT ON (nombre_cientifico) nombre_cientifico, thumbnail_key, km FROM d ORDER BY nombre_cientifico, km
         )
-        SELECT ep.taxon_id AS id, ep.nombre_comun, m.nombre_cientifico, m.thumbnail_key, ROUND(m.km::numeric, 1)::float8 AS distancia_km
+        SELECT ep.taxon_id AS id, ep.nombre_comun, m.nombre_cientifico, m.thumbnail_key, ROUND(m.km::numeric)::float8 AS distancia_km
         FROM mejor m JOIN dataset.especie_publica ep ON ${coincide('m.nombre_cientifico')}
         ORDER BY m.km LIMIT $3`, [lat, lon, limit]);
-      return res.json(rows);
+      const catalogo = new Map((await catalogoPublicado()).especies.map((e) => [e.taxon_id, e]));
+      const item = (r, origen) => {
+        const c = catalogo.get(r.id);
+        return {
+          id: r.id,
+          nombre_comun: r.nombre_comun ?? c?.nombre_comun ?? null,
+          nombre_cientifico: r.nombre_cientifico ?? c?.nombre_cientifico ?? null,
+          thumbnail_key: r.thumbnail_key ?? null,
+          foto_sha256: c?.foto_principal?.sha256 ?? null,
+          origen,
+          distancia_km: r.distancia_km,
+        };
+      };
+      const salida = observadas.map((r) => item(r, 'observada'));
+      if (salida.length < limit) {
+        try {
+          const { data } = await axios.get(`${DATASET_SERVICE_URL}/api/dataset/publico/cercanas`, { params: { lat, lon }, timeout: 4000 });
+          const ya = new Set(salida.map((x) => x.id));
+          for (const z of data) {
+            if (salida.length >= limit) break;
+            if (!ya.has(z.id) && catalogo.has(z.id)) salida.push(item(z, 'zona'));
+          }
+        } catch (err) {
+          console.error('«Cerca de ti»: no se pudo completar con la zona de distribución:', err.message);
+        }
+      }
+      return res.json(salida);
     }
     const query = `
       WITH SpeciesStats AS (

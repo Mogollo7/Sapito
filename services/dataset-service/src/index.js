@@ -449,6 +449,16 @@ app.post('/api/dataset/releases', requirePanelAction('generarPaquete'), ah(async
 app.post('/api/dataset/releases/:id/aprobaciones', requirePanelAction('verEspecies'), ah(async (req, res) => {
   res.status(201).json(await release.aprobar(pool, Number(req.params.id), req.body?.tipo, req.panelAccount, req.userId));
 }));
+// «Cerca de ti» (pedido 006, src/cercanas.js): distancia del punto a la zona de cada especie publicada. Lo consume explorer-service.
+app.get('/api/dataset/publico/cercanas', publico, ah(async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lon = Number(req.query.lon);
+  if (req.query.lat === undefined || req.query.lon === undefined || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+    return res.status(422).json({ message: 'lat y lon deben ser coordenadas válidas' });
+  }
+  res.json(await require('./cercanas').porZona(pool, lat, lon));
+}));
+
 
 app.post('/api/dataset/releases/:id/publicar', requirePanelAction('publicarPaquete'), ah(async (req, res) => {
   res.json(await release.publicar({ pool, minio, bucket: BUCKET }, Number(req.params.id), req.panelAccount, req.userId));
