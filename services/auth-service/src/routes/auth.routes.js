@@ -30,6 +30,9 @@ router.post('/recuperar/solicitar', limitarIntentos('recuperar-solicitar'), auth
 router.post('/recuperar/verificar', limitarIntentos('recuperar-verificar'), authController.recuperarVerificar);
 router.post('/recuperar/nueva', limitarIntentos('recuperar-nueva'), authController.recuperarNueva);
 
+// POST /api/auth/terminos — la persona acepta una versión de los términos (cuentas de Google, o una versión nueva)
+router.post('/terminos', authMiddleware, authController.aceptarTerminos);
+
 // GET /api/auth/me
 router.get('/me', authMiddleware, authController.getMe);
 
@@ -82,7 +85,7 @@ router.get('/google/callback', passport.authenticate('google', { session: false,
   // "recordarme" en correo (30 días). La web sigue en 1 día.
   const token = jwt.sign(
     { id: req.user.id, email: req.user.email, username: req.user.username, role: req.user.role, tv: req.user.token_version ?? 0 },
-    config.jwtSecret || process.env.JWT_SECRET || 'fallback_secret',
+    config.jwtSecret,
     { expiresIn: isMobile ? '30d' : '1d' }
   );
 

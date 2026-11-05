@@ -14,6 +14,9 @@ const { runHealthCheck } = require('./utils/healthCheck');
 
 // Routes
 app.use('/api/auth', require('./routes/auth.routes'));
+app.use('/api/legal', require('./routes/legal.routes'));
+app.use('/legal', require('./routes/legal.routes'));
+app.use('/api/app', require('./routes/app.routes'));
 app.use('/api/preferences', require('./routes/preferences.routes'));
 app.use('/api/panel', require('./routes/panel.routes'));
 

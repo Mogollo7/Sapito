@@ -11,7 +11,7 @@ const createToken = (user, rememberMe = false) => {
   // `tv` = token_version: al cambiar la contraseña sube y el middleware rechaza los tokens anteriores.
   return jwt.sign(
     { id: user.id, email: user.email, username: user.username, role: user.role, tv: user.token_version ?? 0 },
-    config.jwtSecret || process.env.JWT_SECRET || 'fallback_secret',
+    config.jwtSecret,
     { expiresIn }
   );
 };
@@ -226,6 +226,24 @@ exports.recuperarNueva = async ({ token_cambio, password_nueva }) => {
   return { ok: true };
 };
 
+/** Guarda qué versión de los términos aceptó la persona (pedido 002 · A1). */
+exports.aceptarTerminos = async (userId, version) => {
+  if (typeof version !== 'string' || !/^[0-9A-Za-z._-]{1,40}$/.test(version.trim())) {
+    throw new ErrorApi(422, 'datos_invalidos', 'La versión de los términos no es válida.', { campo: 'version' });
+  }
+  const { rows: [u] } = await require('../config/database').query(
+    `UPDATE auth.users SET terminos_version = $2, terminos_aceptados_en = NOW(), updated_at = NOW() WHERE id = $1
+     RETURNING terminos_version, terminos_aceptados_en`, [userId, version.trim()]);
+  if (!u) throw new ErrorApi(404, 'no_existe', 'No existe el usuario.');
+  return u;
+};
+
+/** Total de observaciones de la persona (incluye privadas: es su propio conteo), para «Tus observaciones» sin bajar la lista. */
+exports.contarObservaciones = async (userId) => {
+  const { rows: [r] } = await require('../config/database').query('SELECT COUNT(*)::int AS n FROM observations.observations WHERE user_id = $1', [userId]);
+  return r.n;
+};
+
 exports.getUserById = async (id) => {
   const user = await userRepository.findById(id);
   if (!user) throw new Error('No existe el usuario');
@@ -245,8 +263,8 @@ exports.updateProfile = async (userId, data) => {
     if (!isMatch) {
       throw new Error('La contraseña actual es incorrecta');
     }
-    const newHash = bcrypt.hashSync(newPassword, 10);
-    await userRepository.updatePassword(userId, newHash);
+    // Sube token_version: las sesiones abiertas en otros dispositivos dejan de valer (el controlador devuelve un token nuevo).
+    await userRepository.cambiarPasswordYRevocar(userId, bcrypt.hashSync(newPassword, 10));
   }
 
   // 2. Actualizar otros campos

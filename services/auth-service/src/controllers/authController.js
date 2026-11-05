@@ -37,7 +37,7 @@ exports.recuperarNueva = manejar(authService.recuperarNueva, '[recuperar/nueva]'
 exports.getMe = async (req, res) => {
   try {
     const user = await authService.getUserById(req.user.id);
-    res.status(200).json({ user: user.toJSON() });
+    res.status(200).json({ user: { ...user.toJSON(), observations_count: await authService.contarObservaciones(user.id) } });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -67,12 +67,22 @@ exports.updateProfile = async (req, res) => {
       }
     }
     const updatedUser = await authService.updateProfile(req.user.id, data);
-    res.status(200).json({ 
-      message: 'Perfil actualizado correctamente', 
-      user: updatedUser.toJSON() 
+    // Cambiar la contraseña sube token_version y cierra las demás sesiones: esta recibe un token nuevo para seguir dentro.
+    res.status(200).json({
+      message: 'Perfil actualizado correctamente',
+      user: updatedUser.toJSON(),
+      ...(data.newPassword ? { token: authService.createToken(updatedUser, true) } : {}),
     });
   } catch (err) {
     res.status(400).json({ message: err.message });
+  }
+};
+
+exports.aceptarTerminos = async (req, res) => {
+  try {
+    res.status(200).json(await authService.aceptarTerminos(req.user.id, req.body?.version));
+  } catch (err) {
+    responderError(res, err, '[terminos]');
   }
 };
 

@@ -8,7 +8,7 @@ const bcrypt = require('bcryptjs');
 
 const jwtOptions = {
   jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-  secretOrKey: config.jwtSecret || process.env.JWT_SECRET || 'fallback_secret'
+  secretOrKey: config.jwtSecret
 };
 
 passport.use(

@@ -43,6 +43,7 @@ async function arbol(db) {
       id: r.region_id,
       nivel: 'subregion',
       nombre: r.nombre,
+      region: r.region_nombre, // departamento al que pertenece: «Paquete Antioquia listo»
       version: String(r.version),
       especies: r.especies,
       formato: 'sqlite',

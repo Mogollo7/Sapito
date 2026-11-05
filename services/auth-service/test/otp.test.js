@@ -58,6 +58,9 @@ test.before(async () => {
   const app = express();
   app.use(express.json());
   app.use('/api/auth', require('../src/routes/auth.routes'));
+  app.use('/api/legal', require('../src/routes/legal.routes'));
+  app.use('/legal', require('../src/routes/legal.routes'));
+  app.use('/api/app', require('../src/routes/app.routes'));
   servidor = http.createServer(app);
   await new Promise((r) => servidor.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${servidor.address().port}`;
@@ -384,6 +387,48 @@ t('login por usuario con el correo sin verificar → 403 que incluye el correo p
   assert.equal(l.status, 403);
   assert.equal(l.json.error.codigo, 'correo_sin_verificar');
   assert.equal(l.json.error.detalle.email, email);
+});
+
+t('pedido 002: textos legales públicos, versión, aceptación de términos y versión de la app', async () => {
+  const v = await llamar('/api/legal/version', null, { metodo: 'GET' });
+  assert.equal(v.status, 200);
+  assert.deepEqual(v.json, { terminos: { version: '2026-10-01', fecha: '2026-10-01' }, privacidad: { version: '2026-10-01', fecha: '2026-10-01' } });
+  for (const ruta of ['/legal/terminos', '/legal/privacidad', '/api/legal/terminos']) {
+    const r = await fetch(base + ruta);
+    assert.equal(r.status, 200, ruta);
+    assert.match(r.headers.get('content-type'), /html/);
+    assert.match(await r.text(), /Versión del 1 de octubre de 2026/);
+  }
+  const app = await llamar('/api/app/version', null, { metodo: 'GET' });
+  assert.deepEqual(app.json, { min_version: null, latest_version: null, programada_para: null });
+
+  // aceptar términos (sirve a las cuentas de Google en su primer ingreso)
+  const { email } = await registrar();
+  const sesion = (await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) })).json.token;
+  assert.equal((await llamar('/api/auth/terminos', { version: '2026-10-01' })).status, 401, 'pide sesión');
+  assert.equal((await llamar('/api/auth/terminos', { version: '<x>' }, { token: sesion })).status, 422);
+  const ok = await llamar('/api/auth/terminos', { version: '2026-11-15' }, { token: sesion });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.terminos_version, '2026-11-15');
+  const me = await llamar('/api/auth/me', null, { token: sesion, metodo: 'GET' });
+  assert.equal(me.json.user.observations_count, 0);
+});
+
+t('pedido 002: cambiar la contraseña desde el perfil cierra las otras sesiones y entrega un token nuevo', async () => {
+  const { email } = await registrar();
+  const otroTelefono = (await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) })).json.token;
+  const esteTelefono = (await llamar('/api/auth/login', { email, password: 'clave1234' })).json.token;
+  const r = await fetch(base + '/api/auth/profile', {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${esteTelefono}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ currentPassword: 'clave1234', newPassword: 'Clave-nueva-55' }),
+  });
+  assert.equal(r.status, 200);
+  const cuerpo = await r.json();
+  assert.ok(cuerpo.token, 'devuelve un token nuevo');
+  assert.equal((await llamar('/api/auth/me', null, { token: otroTelefono, metodo: 'GET' })).status, 401, 'la otra sesión se cierra');
+  assert.equal((await llamar('/api/auth/me', null, { token: esteTelefono, metodo: 'GET' })).status, 401, 'el token viejo de esta sesión también');
+  assert.equal((await llamar('/api/auth/me', null, { token: cuerpo.token, metodo: 'GET' })).status, 200, 'el token nuevo sigue dentro');
 });
 
 t('migración phase37: las cuentas que ya existían quedan verificadas (no se bloquea a nadie al desplegar)', async () => {

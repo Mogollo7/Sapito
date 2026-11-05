@@ -57,7 +57,7 @@ app.get('/api/explorer/mine', async (req, res) => {
   }
   try {
     const { rows } = await pool.query(`
-      SELECT o.id, o.image_key, o.thumbnail_key, o.lat, o.lon, o.place_guess, o.altitude_m, o.notes,
+      SELECT o.id, o.client_id, o.image_key, o.thumbnail_key, o.lat, o.lon, o.place_guess, o.altitude_m, o.notes,
              o.is_private, o.created_at, u.username, u.profile_image, o.user_id,
              COALESCE((
                SELECT json_agg(json_build_object('image_key', m.image_key, 'thumbnail_key', m.thumbnail_key) ORDER BY m.position)
@@ -253,8 +253,8 @@ app.post('/api/explorer/favorites/:id', authMiddleware, async (req, res) => {
 // GET /api/explorer/stats
 app.get('/api/explorer/stats', async (req, res) => {
   try {
-    const obsCount = await pool.query('SELECT COUNT(*) FROM observations.observations');
-    const userCount = await pool.query('SELECT COUNT(DISTINCT user_id) FROM observations.observations');
+    const obsCount = await pool.query('SELECT COUNT(*) FROM observations.observations WHERE is_private IS NOT TRUE');
+    const userCount = await pool.query('SELECT COUNT(DISTINCT user_id) FROM observations.observations WHERE is_private IS NOT TRUE');
     const catalogo = await catalogoPublicado();
 
     res.json({
@@ -275,6 +275,30 @@ app.get('/api/explorer/stats', async (req, res) => {
 // GET /api/explorer/species
 app.get('/api/explorer/species', async (req, res) => {
   try {
+    // ?near=lat,lon&limit=4 → especies más cercanas a registros reales públicos (pedido 002 · B1: «Cerca de ti»).
+    if (req.query.near !== undefined) {
+      const m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(String(req.query.near).trim());
+      const lat = m && Number(m[1]);
+      const lon = m && Number(m[2]);
+      if (!m || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+        return res.status(422).json({ message: 'near debe ser lat,lon', error: { codigo: 'datos_invalidos', mensaje: 'near debe ser lat,lon', detalle: { campo: 'near' } } });
+      }
+      const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 4, 1), 20);
+      const { rows } = await pool.query(`
+        WITH d AS (
+          SELECT p.top_class AS nombre_cientifico, o.thumbnail_key,
+                 6371 * 2 * ASIN(SQRT(POWER(SIN(RADIANS(o.lat - $1) / 2), 2)
+                   + COS(RADIANS($1)) * COS(RADIANS(o.lat)) * POWER(SIN(RADIANS(o.lon - $2) / 2), 2))) AS km
+          FROM ai.predictions p JOIN observations.observations o ON o.id = p.observation_id
+          WHERE o.lat IS NOT NULL AND o.lon IS NOT NULL AND o.is_private IS NOT TRUE
+        ), mejor AS (
+          SELECT DISTINCT ON (nombre_cientifico) nombre_cientifico, thumbnail_key, km FROM d ORDER BY nombre_cientifico, km
+        )
+        SELECT ep.taxon_id AS id, ep.nombre_comun, m.nombre_cientifico, m.thumbnail_key, ROUND(m.km::numeric, 1)::float8 AS distancia_km
+        FROM mejor m JOIN dataset.especie_publica ep ON ${coincide('m.nombre_cientifico')}
+        ORDER BY m.km LIMIT $3`, [lat, lon, limit]);
+      return res.json(rows);
+    }
     const query = `
       WITH SpeciesStats AS (
         SELECT 
@@ -312,10 +336,10 @@ app.get('/api/explorer/observers', async (req, res) => {
         COUNT(o.id) as obs_count,
         COUNT(DISTINCT p.top_class) as species_count
       FROM auth.users u
-      JOIN observations.observations o ON u.id = o.user_id
+      LEFT JOIN observations.observations o ON u.id = o.user_id AND o.is_private IS NOT TRUE
       LEFT JOIN ai.predictions p ON p.observation_id = o.id
       GROUP BY u.id, u.username, u.profile_image
-      ORDER BY obs_count DESC
+      ORDER BY obs_count DESC, u.username
     `;
     const result = await pool.query(query);
     res.json(result.rows);
@@ -507,7 +531,7 @@ app.get('/api/explorer/search', async (req, res) => {
       `SELECT u.username, u.profile_image, u.created_at,
               COUNT(o.id) as obs_count
        FROM auth.users u
-       LEFT JOIN observations.observations o ON o.user_id = u.id
+       LEFT JOIN observations.observations o ON o.user_id = u.id AND o.is_private IS NOT TRUE
        WHERE u.username ILIKE $1
        GROUP BY u.username, u.profile_image, u.created_at
        ORDER BY
@@ -554,7 +578,7 @@ app.get('/api/explorer/observers/by-species', async (req, res) => {
               COUNT(o.id) as species_obs_count,
               COUNT(DISTINCT p.top_class) as species_count
        FROM auth.users u
-       JOIN observations.observations o ON o.user_id = u.id
+       JOIN observations.observations o ON o.user_id = u.id AND o.is_private IS NOT TRUE
        JOIN ai.predictions p ON p.observation_id = o.id
        JOIN dataset.especie_publica ep ON ${coincide('p.top_class')}
        WHERE ep.nombre_comun ILIKE $1

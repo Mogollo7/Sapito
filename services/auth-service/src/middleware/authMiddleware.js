@@ -11,7 +11,7 @@ module.exports = async (req, res, next) => {
   const token = authHeader.split(' ')[1];
   let decoded;
   try {
-    decoded = jwt.verify(token, config.jwtSecret || process.env.JWT_SECRET || 'fallback_secret');
+    decoded = jwt.verify(token, config.jwtSecret);
   } catch (err) {
     return res.status(401).json({ message: 'Token inválido' });
   }
