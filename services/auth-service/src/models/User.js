@@ -11,6 +11,9 @@ class User {
     this.role = row.role;
     this.is_verified = row.is_verified;
     this.is_active = row.is_active;
+    this.nombre = row.nombre;
+    this.uso = row.uso;
+    this.token_version = row.token_version ?? 0;
     this.allow_ai_training = row.allow_ai_training;
     this.created_at = row.created_at;
     this.updated_at = row.updated_at;
@@ -21,6 +24,8 @@ class User {
     return {
       id: this.id,
       username: this.username,
+      nombre: this.nombre,
+      uso: this.uso,
       email: this.email,
       auth_provider: this.auth_provider,
       profile_image: this.profile_image,

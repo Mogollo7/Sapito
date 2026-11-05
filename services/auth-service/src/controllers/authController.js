@@ -1,43 +1,39 @@
 const authService = require('../services/authService');
 const { uploadProfileImage } = require('../services/minioUpload');
 
+const { responderError } = require('../utils/errores');
+
 exports.registrar = async (req, res) => {
   try {
-    const usuario = await authService.registrar(req.body);
-    res.status(201).send({ usuario });
+    res.status(201).send(await authService.registrar(req.body, req));
   } catch (err) {
-    if (err.message.includes('Debe enviar')) {
-      return res.status(400).send({ message: err.message });
-    }
-    if (err.message === 'El email ya está registrado') {
-      return res.status(409).send({ message: err.message });
-    }
-    console.error(err);
-    res.status(500).send({ message: 'Error al registrar el usuario' });
+    responderError(res, err, '[registrar]');
   }
 };
 
 exports.login = async (req, res) => {
   try {
-    const result = await authService.login(req.body);
-    res.status(200).send(result);
+    res.status(200).send(await authService.login(req.body, req));
   } catch (err) {
-    if (err.message === 'Debe enviar email y password') {
-      return res.status(400).send({ message: 'Escribe tu correo y tu contraseña.' });
-    }
-    if (err.message === 'Credenciales incorrectas') {
-      return res.status(401).send({ message: 'El correo o la contraseña no coinciden.' });
-    }
-    if (err.message === 'Cuenta de Google') {
-      return res.status(401).send({ message: 'Esta cuenta entra con Google. Usa «Continuar con Google».' });
-    }
-    if (err.message === 'Cuenta suspendida') {
-      return res.status(403).send({ message: 'Tu cuenta está suspendida. Escribe al equipo de ANURA si crees que es un error.' });
-    }
-    console.error(err);
-    res.status(500).send({ message: 'No se pudo iniciar sesión. Intenta de nuevo en un momento.' });
+    responderError(res, err, '[login]');
   }
 };
+
+// Códigos por correo (pedido 001): cada handler devuelve el JSON tal cual o el error con el formato único.
+const manejar = (fn, etiqueta) => async (req, res) => {
+  try {
+    res.status(200).send(await fn(req.body || {}, req));
+  } catch (err) {
+    responderError(res, err, etiqueta);
+  }
+};
+exports.verificarCorreo = manejar(authService.verificarCorreo, '[verificar-correo]');
+exports.reenviarCodigo = manejar(authService.reenviarCodigo, '[reenviar-codigo]');
+exports.cambiarCorreoPendiente = manejar(authService.cambiarCorreoPendiente, '[cambiar-correo-pendiente]');
+exports.recuperarSolicitar = manejar(authService.recuperarSolicitar, '[recuperar/solicitar]');
+exports.recuperarVerificar = manejar(authService.recuperarVerificar, '[recuperar/verificar]');
+exports.recuperarNueva = manejar(authService.recuperarNueva, '[recuperar/nueva]');
+
 exports.getMe = async (req, res) => {
   try {
     const user = await authService.getUserById(req.user.id);

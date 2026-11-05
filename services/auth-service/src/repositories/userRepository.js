@@ -38,8 +38,9 @@ exports.createUser = async (userData) => {
 
   const query = `
     INSERT INTO auth.users
-      (username, email, password_hash, auth_provider, google_id, profile_image, biography, role)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      (username, email, password_hash, auth_provider, google_id, profile_image, biography, role,
+       nombre, uso, is_verified, correo_verificado_en, terminos_version, terminos_aceptados_en)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $11 THEN NOW() END, $12, CASE WHEN $12::text IS NOT NULL THEN NOW() END)
     RETURNING *
   `;
   const values = [
@@ -51,10 +52,37 @@ exports.createUser = async (userData) => {
     userData.profile_image || null,
     userData.biography || null,
     userData.role || 'user',
+    userData.nombre || null,
+    userData.uso || null,
+    userData.is_verified === true, // las cuentas de correo nacen sin verificar; las de Google, verificadas
+    userData.terminos_version || null,
   ];
 
   const result = await pool.query(query, values);
   return new User(result.rows[0]);
+};
+
+/** Marca el correo como confirmado. Devuelve el usuario actualizado. */
+exports.marcarVerificado = async (userId) => {
+  const { rows } = await pool.query(
+    `UPDATE auth.users SET is_verified = TRUE, correo_verificado_en = COALESCE(correo_verificado_en, NOW()), updated_at = NOW()
+     WHERE id = $1 RETURNING *`, [userId]);
+  return rows[0] ? new User(rows[0]) : null;
+};
+
+/** Cambia el correo de una cuenta SIN verificar (la verificación sigue pendiente). */
+exports.cambiarCorreoPendiente = async (userId, email) => {
+  const { rows } = await pool.query(
+    `UPDATE auth.users SET email = $2, updated_at = NOW() WHERE id = $1 AND is_verified IS NOT TRUE RETURNING *`, [userId, email]);
+  return rows[0] ? new User(rows[0]) : null;
+};
+
+/** Nueva contraseña + sube token_version: los JWT emitidos antes dejan de valer. */
+exports.cambiarPasswordYRevocar = async (userId, passwordHash) => {
+  const { rows } = await pool.query(
+    `UPDATE auth.users SET password_hash = $1, token_version = token_version + 1, updated_at = NOW() WHERE id = $2 RETURNING *`,
+    [passwordHash, userId]);
+  return rows[0] ? new User(rows[0]) : null;
 };
 
 exports.updatePassword = async (userId, passwordHash) => {

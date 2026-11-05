@@ -22,6 +22,14 @@ router.post('/register', limitarIntentos('register'), authController.registrar);
 // POST /api/auth/login
 router.post('/login', limitarIntentos('login'), authController.login);
 
+// Códigos de 6 dígitos por correo (pedido 001). Los que mandan correo se frenan además por cuenta e IP en codigosService.
+router.post('/verificar-correo', limitarIntentos('verificar'), authController.verificarCorreo);
+router.post('/reenviar-codigo', limitarIntentos('reenviar'), authController.reenviarCodigo);
+router.post('/cambiar-correo-pendiente', limitarIntentos('cambiar-correo'), authController.cambiarCorreoPendiente);
+router.post('/recuperar/solicitar', limitarIntentos('recuperar-solicitar'), authController.recuperarSolicitar);
+router.post('/recuperar/verificar', limitarIntentos('recuperar-verificar'), authController.recuperarVerificar);
+router.post('/recuperar/nueva', limitarIntentos('recuperar-nueva'), authController.recuperarNueva);
+
 // GET /api/auth/me
 router.get('/me', authMiddleware, authController.getMe);
 
@@ -73,7 +81,7 @@ router.get('/google/callback', passport.authenticate('google', { session: false,
   // La app no tiene refresh token: el login de Google del teléfono dura lo mismo que
   // "recordarme" en correo (30 días). La web sigue en 1 día.
   const token = jwt.sign(
-    { id: req.user.id, email: req.user.email, username: req.user.username, role: req.user.role },
+    { id: req.user.id, email: req.user.email, username: req.user.username, role: req.user.role, tv: req.user.token_version ?? 0 },
     config.jwtSecret || process.env.JWT_SECRET || 'fallback_secret',
     { expiresIn: isMobile ? '30d' : '1d' }
   );

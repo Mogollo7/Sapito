@@ -20,6 +20,9 @@ import TaxonPhotoBrowse from './pages/TaxonPhotoBrowse'
 import AuthenticatedLayout from './layouts/AuthenticatedLayout'
 import { usePreferencesStore } from './store/preferencesStore'
 import { API_BASE, apiGet, apiPost } from './services/api'
+import { TERMINOS_VERSION, errorDe } from './lib/codigos'
+import VerificarCorreo from './pages/VerificarCorreo'
+import RecuperarContrasena from './pages/RecuperarContrasena'
 import LoadingSpinner from './components/LoadingSpinner'
 import GoogleMark from './components/GoogleMark'
 
@@ -75,6 +78,12 @@ function Login({ setToken }) {
       const prefsCompleted = localStorage.getItem('anura_preferencesCompleted') === 'true'
       navigate(prefsCompleted ? '/inicio' : '/ajustes')
     } catch (err) {
+      const { codigo, detalle } = errorDe(err)
+      // Contraseña bien pero correo sin confirmar: el servidor ya mandó un código nuevo.
+      if (codigo === 'correo_sin_verificar') {
+        navigate('/verificar-correo', { state: { email, ...detalle } })
+        return
+      }
       setError(err.message)
     } finally {
       setLoading(false)
@@ -108,6 +117,7 @@ function Login({ setToken }) {
               <input type="checkbox" checked={rememberMe} onChange={e => setRememberMe(e.target.checked)} />
               Recordarme
             </label>
+            <Link to="/recuperar" className="text-link">¿Olvidaste tu contraseña?</Link>
           </div>
 
           <button type="submit" className="btn-primary" disabled={loading}>
@@ -126,10 +136,11 @@ function Login({ setToken }) {
 }
 
 // ── Register ─────────────────────────────────────────────────────
-function Register({ setToken }) {
+function Register() {
   const [username, setUsername] = useState('')
   const [email, setEmail]       = useState('')
   const [password, setPassword] = useState('')
+  const [terminos, setTerminos] = useState(false)
   const [error, setError]       = useState(null)
   const [loading, setLoading]   = useState(false)
   const navigate = useNavigate()
@@ -139,18 +150,14 @@ function Register({ setToken }) {
     setLoading(true)
     setError(null)
     try {
-      await apiPost('/api/auth/register', { username, email, password }, { auth: false })
-
-      // Auto-login
-      try {
-        const loginData = await apiPost('/api/auth/login', { email, password }, { auth: false })
-        localStorage.setItem('anura_token', loginData.token)
-        localStorage.removeItem('anura_preferencesCompleted')
-        setToken(loginData.token)
-        navigate('/ajustes')
-      } catch {
-        navigate('/login')
-      }
+      // El registro ya no da sesión: el servidor manda un código al correo y hay que confirmarlo.
+      const r = await apiPost('/api/auth/register', {
+        nombre: username.trim() || undefined, username: username.trim() || undefined,
+        email, password, terminos_version: TERMINOS_VERSION,
+      }, { auth: false })
+      navigate('/verificar-correo', {
+        state: { email, correo_enmascarado: r.correo_enmascarado, reenviar_en_s: r.reenviar_en_s },
+      })
     } catch (err) {
       setError(err.message)
     } finally {
@@ -174,9 +181,14 @@ function Register({ setToken }) {
         <form onSubmit={handleRegister} className="auth-form">
           <input type="text"     placeholder="Nombre de usuario (opcional)" value={username} onChange={e => setUsername(e.target.value)} />
           <input type="email"    placeholder="Correo electrónico" required   value={email}    onChange={e => setEmail(e.target.value)} />
-          <input type="password" placeholder="Contraseña"         required   value={password} onChange={e => setPassword(e.target.value)} />
+          <input type="password" placeholder="Contraseña (mínimo 8 caracteres)" required minLength={8} value={password} onChange={e => setPassword(e.target.value)} />
 
-          <button type="submit" className="btn-primary" disabled={loading}>
+          <label className="checkbox-label">
+            <input type="checkbox" checked={terminos} onChange={e => setTerminos(e.target.checked)} />
+            Acepto los términos y condiciones (versión del 1 de octubre de 2026)
+          </label>
+
+          <button type="submit" className="btn-primary" disabled={loading || !terminos}>
             {loading ? 'Creando cuenta...' : 'Crear Cuenta'}
           </button>
         </form>
@@ -237,7 +249,9 @@ export default function App() {
 
           {/* Auth */}
           <Route path="/login"         element={!token ? <Login    setToken={setToken} /> : <Navigate to="/" />} />
-          <Route path="/register"      element={!token ? <Register setToken={setToken} /> : <Navigate to="/" />} />
+          <Route path="/register"      element={!token ? <Register /> : <Navigate to="/" />} />
+          <Route path="/verificar-correo" element={!token ? <VerificarCorreo setToken={setToken} /> : <Navigate to="/" />} />
+          <Route path="/recuperar"     element={!token ? <RecuperarContrasena /> : <Navigate to="/" />} />
           <Route path="/auth/callback" element={<AuthCallback setToken={setToken} />} />
 
           {/* Aplicación autenticada — navegación/social. `guest` se pasa

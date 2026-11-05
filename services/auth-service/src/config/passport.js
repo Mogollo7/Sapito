@@ -60,11 +60,12 @@ if (config.google.clientId && config.google.clientSecret) {
                 auth_provider: 'google',
                 google_id: profile.id,
                 profile_image,
-                role: 'user'
+                role: 'user',
+                is_verified: true // Google ya comprobó el correo
               });
             } else {
-              // Si existe por email pero no tenía google_id, podrías actualizarlo aquí (opcional)
-              // Por ahora lo dejamos pasar para permitir el login
+              // Existe por email pero no tenía google_id: Google comprobó ese correo, así que queda verificado.
+              if (user.is_verified !== true) user = (await userRepository.marcarVerificado(user.id)) || user;
             }
           }
 

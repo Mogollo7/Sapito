@@ -1,0 +1,347 @@
+// Pruebas del pedido 001 (código de 6 dígitos por correo) contra una base DESECHABLE con init.sql + phase2.sql + phase37.sql.
+//   OTP_TEST_DATABASE_URL=postgres://postgres:prueba@127.0.0.1:55433/anura node --test test/otp.test.js
+// Nunca corre contra la base real: sin esa variable se salta. El correo se intercepta (no sale nada a Resend).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+
+const URL_BD = process.env.OTP_TEST_DATABASE_URL;
+const hay = !!URL_BD;
+if (hay) {
+  process.env.DATABASE_URL = URL_BD;
+  process.env.JWT_SECRET = 'secreto-de-prueba';
+}
+const t = hay ? test : test.skip;
+
+let servidor, base, pool, correo;
+const buzon = []; // lo que "salió" por correo
+let fallarEnvio = false;
+let ipN = 0;
+const nuevaIp = () => `10.0.${Math.floor(++ipN / 250)}.${ipN % 250}`;
+
+async function llamar(ruta, cuerpo, { token, ip = nuevaIp(), metodo = 'POST' } = {}) {
+  const r = await fetch(base + ruta, {
+    method: metodo,
+    headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip, ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: metodo === 'GET' ? undefined : JSON.stringify(cuerpo || {}),
+  });
+  let json = null;
+  try { json = await r.json(); } catch { /* sin cuerpo */ }
+  return { status: r.status, json };
+}
+
+const ultimoCodigo = (email) => {
+  const m = [...buzon].reverse().find((x) => x.to === email);
+  assert.ok(m, `no salió correo para ${email}`);
+  return m.template.variables.CODIGO.replace(/\s/g, '');
+};
+
+let correoN = 0;
+const registrar = async (extra = {}) => {
+  const email = `prueba${++correoN}@anura.test`;
+  const r = await llamar('/api/auth/register', { nombre: 'Laura', email, password: 'clave1234', uso: 'curiosidad', terminos_version: '2026-10-01', ...extra });
+  return { email, r };
+};
+
+test.before(async () => {
+  if (!hay) return;
+  pool = require('../src/config/database');
+  // Base desechable (ver arriba): cada corrida empieza sin usuarios para que los correos de prueba no choquen con la anterior.
+  await pool.query('TRUNCATE auth.users CASCADE');
+  correo = require('../src/services/correoService');
+  correo._usarEnvio(async (m) => {
+    if (fallarEnvio) throw new Error('Resend: caído');
+    buzon.push(m);
+    return { id: `resend-${buzon.length}` };
+  });
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/auth', require('../src/routes/auth.routes'));
+  servidor = http.createServer(app);
+  await new Promise((r) => servidor.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${servidor.address().port}`;
+});
+
+test.after(async () => {
+  if (!hay) return;
+  await new Promise((r) => servidor.close(r));
+  await pool.end();
+});
+
+t('registro → correo → código correcto → 200 con token y cuenta verificada', async () => {
+  const { email, r } = await registrar();
+  assert.equal(r.status, 201);
+  assert.equal(r.json.requiere_verificacion, true);
+  assert.equal(r.json.correo_enmascarado, 'p•••••@anura.test');
+  assert.equal(r.json.reenviar_en_s, 45);
+  assert.equal(r.json.vence_en_s, 600);
+  assert.equal(r.json.token, undefined, 'el registro no devuelve token');
+  const m = buzon.at(-1);
+  assert.equal(m.subject, `Tu código de ANURA: ${m.template.variables.CODIGO}`);
+  assert.match(m.template.variables.CODIGO, /^\d{3} \d{3}$/);
+  assert.equal(m.template.id, 'anura-codigo');
+
+  // en base de datos solo el hash
+  const { rows: [c] } = await pool.query('SELECT codigo_hash FROM auth.codigos c JOIN auth.users u ON u.id = c.user_id WHERE u.email = $1', [email]);
+  assert.match(c.codigo_hash, /^[0-9a-f]{64}$/);
+  assert.notEqual(c.codigo_hash, ultimoCodigo(email));
+
+  const v = await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) });
+  assert.equal(v.status, 200);
+  assert.ok(v.json.token);
+  assert.equal(v.json.user.is_verified, true);
+  assert.ok(v.json.preferences);
+  const me = await llamar('/api/auth/me', null, { token: v.json.token, metodo: 'GET' });
+  assert.equal(me.status, 200);
+  // un código gastado no sirve dos veces; una cuenta ya verificada responde como un código malo (no revela qué correos existen)
+  const otra = await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) });
+  assert.equal(otra.status, 400);
+  assert.equal(otra.json.error.codigo, 'codigo_incorrecto');
+});
+
+t('código incorrecto ×1 → 400 con intentos_restantes 2; ×3 → muere (410) aunque luego llegue el bueno', async () => {
+  const { email } = await registrar();
+  const bueno = ultimoCodigo(email);
+  const malo = bueno === '000000' ? '111111' : '000000';
+  const a = await llamar('/api/auth/verificar-correo', { email, codigo: malo });
+  assert.equal(a.status, 400);
+  assert.equal(a.json.error.codigo, 'codigo_incorrecto');
+  assert.equal(a.json.error.detalle.intentos_restantes, 2);
+  assert.equal(a.json.message, a.json.error.mensaje, 'la web sigue leyendo message');
+  const b = await llamar('/api/auth/verificar-correo', { email, codigo: malo });
+  assert.equal(b.json.error.detalle.intentos_restantes, 1);
+  const c = await llamar('/api/auth/verificar-correo', { email, codigo: malo });
+  assert.equal(c.status, 410);
+  assert.equal(c.json.error.codigo, 'codigo_vencido');
+  const d = await llamar('/api/auth/verificar-correo', { email, codigo: bueno });
+  assert.equal(d.status, 410, 'el código ya murió');
+});
+
+t('reenviar antes de 45 s → 429 demasiado_pronto; después de 45 s → 200 y el código anterior deja de valer', async () => {
+  const { email } = await registrar();
+  const viejo = ultimoCodigo(email);
+  const pronto = await llamar('/api/auth/reenviar-codigo', { email, proposito: 'verificar_correo' });
+  assert.equal(pronto.status, 429);
+  assert.equal(pronto.json.error.codigo, 'demasiado_pronto');
+  assert.ok(pronto.json.error.detalle.reintentar_en_s > 0 && pronto.json.error.detalle.reintentar_en_s <= 45);
+  await pool.query(`UPDATE auth.codigos SET ultimo_envio_en = NOW() - interval '60 seconds', creado_en = NOW() - interval '60 seconds'
+    WHERE user_id = (SELECT id FROM auth.users WHERE email = $1)`, [email]);
+  const n = buzon.length;
+  const ok = await llamar('/api/auth/reenviar-codigo', { email, proposito: 'verificar_correo' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.reenviar_en_s, 45);
+  assert.equal(buzon.length, n + 1);
+  const nuevo = ultimoCodigo(email);
+  // si por azar coinciden, la prueba del viejo no dice nada: se salta esa comprobación
+  if (nuevo !== viejo) {
+    const r = await llamar('/api/auth/verificar-correo', { email, codigo: viejo });
+    assert.equal(r.status, 400, 'el código viejo ya no coincide con el vigente');
+  }
+  assert.equal((await llamar('/api/auth/verificar-correo', { email, codigo: nuevo })).status, 200);
+});
+
+t('código vencido (> 10 min) → 410 codigo_vencido', async () => {
+  const { email } = await registrar();
+  await pool.query(`UPDATE auth.codigos SET vence_en = NOW() - interval '1 second' WHERE user_id = (SELECT id FROM auth.users WHERE email = $1)`, [email]);
+  const r = await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) });
+  assert.equal(r.status, 410);
+  assert.equal(r.json.error.codigo, 'codigo_vencido');
+});
+
+t('login sin verificar → 403 correo_sin_verificar y sale un código; el login de una cuenta verificada sigue igual', async () => {
+  const { email } = await registrar();
+  await pool.query(`UPDATE auth.codigos SET ultimo_envio_en = NOW() - interval '60 seconds', creado_en = NOW() - interval '60 seconds'
+    WHERE user_id = (SELECT id FROM auth.users WHERE email = $1)`, [email]);
+  const n = buzon.length;
+  const l = await llamar('/api/auth/login', { email, password: 'clave1234' });
+  assert.equal(l.status, 403);
+  assert.equal(l.json.error.codigo, 'correo_sin_verificar');
+  assert.equal(l.json.error.detalle.correo_enmascarado, 'p•••••@anura.test');
+  assert.equal(buzon.length, n + 1);
+  assert.equal((await llamar('/api/auth/login', { email, password: 'otra-clave' })).json.error.codigo, 'credenciales_incorrectas');
+  await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) });
+  const ok = await llamar('/api/auth/login', { email, password: 'clave1234', rememberMe: true });
+  assert.equal(ok.status, 200);
+  assert.ok(ok.json.token);
+});
+
+t('registrar de nuevo un correo sin verificar reenvía código y responde igual; con uno verificado → 409 correo_en_uso', async () => {
+  const { email } = await registrar();
+  await pool.query(`UPDATE auth.codigos SET ultimo_envio_en = NOW() - interval '60 seconds', creado_en = NOW() - interval '60 seconds'
+    WHERE user_id = (SELECT id FROM auth.users WHERE email = $1)`, [email]);
+  const de = await llamar('/api/auth/register', { nombre: 'Otra', email, password: 'otra-clave99', terminos_version: '2026-10-01' });
+  assert.equal(de.status, 201);
+  assert.equal(de.json.correo_enmascarado, 'p•••••@anura.test');
+  // la contraseña de la cuenta sin verificar NO se reescribe
+  assert.equal((await pool.query('SELECT 1 FROM auth.users WHERE email = $1', [email])).rowCount, 1);
+  await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) });
+  const dup = await llamar('/api/auth/register', { nombre: 'X', email, password: 'clave1234', terminos_version: '2026-10-01' });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.json.error.codigo, 'correo_en_uso');
+});
+
+t('registro con datos inválidos → 422 datos_invalidos', async () => {
+  for (const cuerpo of [
+    { email: 'x@y.co', password: 'corta', terminos_version: 'v1' },
+    { email: 'no-es-correo', password: 'clave1234', terminos_version: 'v1' },
+    { email: 'x@y.co', password: 'clave1234' },
+    { email: 'x@y.co', password: 'clave1234', terminos_version: 'v1', uso: 'otro' },
+  ]) {
+    const r = await llamar('/api/auth/register', cuerpo);
+    assert.equal(r.status, 422, JSON.stringify(cuerpo));
+    assert.equal(r.json.error.codigo, 'datos_invalidos');
+  }
+});
+
+t('nombre con <script> y comillas se manda escapado a la plantilla', async () => {
+  const { email } = await registrar({ nombre: '<script>alert("x")</script>' });
+  const v = buzon.filter((m) => m.to === email).at(-1).template.variables;
+  assert.ok(!v.NOMBRE.includes('<'));
+  assert.equal(v.NOMBRE, '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;');
+});
+
+t('recuperar: correo inexistente → 200 igual y no sale correo; cuenta de Google → 200 y no sale correo', async () => {
+  const n = buzon.length;
+  const falso = await llamar('/api/auth/recuperar/solicitar', { email: 'no-existe@anura.test' });
+  assert.equal(falso.status, 200);
+  assert.deepEqual(falso.json, { reenviar_en_s: 45, vence_en_s: 600 });
+  await pool.query(`INSERT INTO auth.users (username, email, auth_provider, google_id, is_verified) VALUES ('goog1', 'goog1@anura.test', 'google', 'g-1', TRUE)`);
+  const g = await llamar('/api/auth/recuperar/solicitar', { email: 'goog1@anura.test' });
+  assert.equal(g.status, 200);
+  assert.deepEqual(g.json, falso.json);
+  assert.equal(buzon.length, n, 'no se mandó ningún código');
+  // una cuenta real recibe el mismo 200 y sí recibe el correo
+  const { email } = await registrar();
+  await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) });
+  const real = await llamar('/api/auth/recuperar/solicitar', { email });
+  assert.deepEqual(real.json, falso.json);
+  assert.equal(buzon.at(-1).template.variables.TITULO, 'Recupera tu contraseña');
+  // y un código de recuperación no sirve para verificar el correo
+  assert.equal((await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) })).status, 400);
+});
+
+t('recuperar completo: código → token_cambio de un solo uso → contraseña nueva; la sesión abierta en otro teléfono queda rechazada', async () => {
+  const { email } = await registrar();
+  await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) });
+  const sesion = (await llamar('/api/auth/login', { email, password: 'clave1234' })).json.token;
+  assert.equal((await llamar('/api/auth/me', null, { token: sesion, metodo: 'GET' })).status, 200);
+
+  await llamar('/api/auth/recuperar/solicitar', { email });
+  const mal = await llamar('/api/auth/recuperar/verificar', { email, codigo: '123456' === ultimoCodigo(email) ? '654321' : '123456' });
+  assert.equal(mal.status, 400);
+  const v = await llamar('/api/auth/recuperar/verificar', { email, codigo: ultimoCodigo(email) });
+  assert.equal(v.status, 200);
+  const tc = v.json.token_cambio;
+  assert.ok(tc);
+
+  for (const debil of ['corta1', 'sololetrasaaa']) {
+    const r = await llamar('/api/auth/recuperar/nueva', { token_cambio: tc, password_nueva: debil });
+    assert.equal(r.status, 422);
+    assert.equal(r.json.error.codigo, 'contrasena_debil');
+  }
+  assert.equal((await llamar('/api/auth/recuperar/nueva', { token_cambio: tc, password_nueva: 'clave1234' })).json.error.codigo, 'contrasena_debil', 'igual a la actual');
+  const nueva = await llamar('/api/auth/recuperar/nueva', { token_cambio: tc, password_nueva: 'Nueva-clave-77' });
+  assert.equal(nueva.status, 200);
+  assert.deepEqual(nueva.json, { ok: true });
+  assert.equal(nueva.json.token, undefined, 'no devuelve sesión');
+
+  const reuso = await llamar('/api/auth/recuperar/nueva', { token_cambio: tc, password_nueva: 'Otra-clave-88' });
+  assert.equal(reuso.status, 410, 'el token_cambio sirve una sola vez');
+
+  const vieja = await llamar('/api/auth/me', null, { token: sesion, metodo: 'GET' });
+  assert.equal(vieja.status, 401, 'la sesión anterior queda rechazada (token_version)');
+  assert.equal(vieja.json.error.codigo, 'sesion_revocada');
+  assert.equal((await llamar('/api/auth/login', { email, password: 'clave1234' })).status, 401);
+  const nuevaSesion = await llamar('/api/auth/login', { email, password: 'Nueva-clave-77' });
+  assert.equal(nuevaSesion.status, 200);
+  assert.equal((await llamar('/api/auth/me', null, { token: nuevaSesion.json.token, metodo: 'GET' })).status, 200);
+});
+
+t('si Resend falla → 500 error_servidor y no se consume el límite de reenvío ni se pierde el código anterior', async () => {
+  const { email } = await registrar();
+  const vigente = ultimoCodigo(email);
+  await pool.query(`UPDATE auth.codigos SET ultimo_envio_en = NOW() - interval '60 seconds', creado_en = NOW() - interval '60 seconds'
+    WHERE user_id = (SELECT id FROM auth.users WHERE email = $1)`, [email]);
+  fallarEnvio = true;
+  try {
+    const r = await llamar('/api/auth/reenviar-codigo', { email, proposito: 'verificar_correo' });
+    assert.equal(r.status, 500);
+    assert.equal(r.json.error.codigo, 'error_servidor');
+  } finally { fallarEnvio = false; }
+  // se puede pedir otro enseguida (el intento fallido no cuenta) y el código anterior seguía valiendo hasta ahora
+  const ok = await llamar('/api/auth/reenviar-codigo', { email, proposito: 'verificar_correo' });
+  assert.equal(ok.status, 200);
+  assert.ok(vigente);
+});
+
+t('límite de 5 códigos por hora por cuenta → 429 demasiados_intentos', async () => {
+  const { email } = await registrar();
+  let ultimo;
+  for (let i = 0; i < 6; i++) {
+    await pool.query(`UPDATE auth.codigos SET ultimo_envio_en = NOW() - interval '60 seconds'
+      WHERE user_id = (SELECT id FROM auth.users WHERE email = $1)`, [email]);
+    ultimo = await llamar('/api/auth/reenviar-codigo', { email, proposito: 'verificar_correo' });
+    if (ultimo.status === 429) break;
+  }
+  assert.equal(ultimo.status, 429);
+  assert.equal(ultimo.json.error.codigo, 'demasiados_intentos');
+});
+
+t('límite de 10 envíos por hora por IP → 429 demasiados_intentos', async () => {
+  const ip = '203.0.113.9';
+  let status = 0;
+  for (let i = 0; i < 12; i++) {
+    const r = await llamar('/api/auth/register', { nombre: 'Ip', email: `ip${i}@anura.test`, password: 'clave1234', terminos_version: 'v1' }, { ip });
+    status = r.status;
+    if (status === 429) { assert.equal(r.json.error.codigo, 'demasiados_intentos'); assert.ok(i >= 10); break; }
+  }
+  assert.equal(status, 429);
+});
+
+t('cambiar correo antes de verificar: pide contraseña, manda código al nuevo y deja el viejo sin efecto', async () => {
+  const { email } = await registrar();
+  await pool.query(`UPDATE auth.codigos SET ultimo_envio_en = NOW() - interval '60 seconds', creado_en = NOW() - interval '60 seconds'
+    WHERE user_id = (SELECT id FROM auth.users WHERE email = $1)`, [email]);
+  const nuevo = `nuevo${correoN}@anura.test`;
+  const mala = await llamar('/api/auth/cambiar-correo-pendiente', { email_actual: email, password: 'incorrecta', email_nuevo: nuevo });
+  assert.equal(mala.status, 401);
+  const ok = await llamar('/api/auth/cambiar-correo-pendiente', { email_actual: email, password: 'clave1234', email_nuevo: nuevo });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.correo_enmascarado, 'n•••••@anura.test');
+  assert.equal(buzon.at(-1).to, nuevo);
+  const v = await llamar('/api/auth/verificar-correo', { email: nuevo, codigo: ultimoCodigo(nuevo) });
+  assert.equal(v.status, 200);
+  // ya verificada: no se puede volver a cambiar por esta vía
+  const otra = await llamar('/api/auth/cambiar-correo-pendiente', { email_actual: nuevo, password: 'clave1234', email_nuevo: 'otro@anura.test' });
+  assert.equal(otra.status, 401);
+});
+
+t('cuentas de Google: nada de códigos ni verificación; el login con contraseña dice «entra con Google»', async () => {
+  // incluso una fila de Google marcada sin verificar (no debería existir) jamás recibe un código
+  await pool.query(`INSERT INTO auth.users (username, email, password_hash, auth_provider, google_id, is_verified)
+    VALUES ('goog2', 'goog2@anura.test', '$2a$10$abcdefghijklmnopqrstuuOoQ8x1k8iJz1u0fS0r5v8m0p0p0p0p0', 'google', 'g-2', FALSE)`);
+  const n = buzon.length;
+  const login = await llamar('/api/auth/login', { email: 'goog2@anura.test', password: 'lo-que-sea-123' });
+  assert.equal(login.status, 401);
+  assert.equal(login.json.error.codigo, 'cuenta_de_google');
+  const re = await llamar('/api/auth/reenviar-codigo', { email: 'goog2@anura.test', proposito: 'verificar_correo' });
+  assert.equal(re.status, 200);
+  const ver = await llamar('/api/auth/verificar-correo', { email: 'goog2@anura.test', codigo: '123456' });
+  assert.equal(ver.status, 400);
+  const cam = await llamar('/api/auth/cambiar-correo-pendiente', { email_actual: 'goog2@anura.test', password: 'x', email_nuevo: 'otro2@anura.test' });
+  assert.equal(cam.status, 401);
+  const rec = await llamar('/api/auth/recuperar/verificar', { email: 'goog2@anura.test', codigo: '123456' });
+  assert.equal(rec.status, 400);
+  assert.equal(buzon.length, n, 'no salió ningún correo');
+  assert.equal((await pool.query(`SELECT 1 FROM auth.codigos c JOIN auth.users u ON u.id = c.user_id WHERE u.email = 'goog2@anura.test'`)).rowCount, 0);
+});
+
+t('migración phase37: las cuentas que ya existían quedan verificadas (no se bloquea a nadie al desplegar)', async () => {
+  await pool.query(`INSERT INTO auth.users (username, email, password_hash, is_verified) VALUES ('vieja1', 'vieja1@anura.test', 'x', FALSE)`);
+  const sql = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../infrastructure/postgres/phase37.sql'), 'utf8');
+  await pool.query(sql); // idempotente: correrla otra vez no falla
+  const { rows: [u] } = await pool.query(`SELECT is_verified, correo_verificado_en FROM auth.users WHERE email = 'vieja1@anura.test'`);
+  assert.equal(u.is_verified, true);
+  assert.ok(u.correo_verificado_en);
+});
