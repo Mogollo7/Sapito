@@ -451,6 +451,33 @@ t('pedido 005: login y verificar-correo traen user.nombre; el perfil lo cambia; 
   assert.equal(await repo.rellenarNombreSiVacio(u.id, 'Otro'), null, 'no pisa un nombre existente');
 });
 
+t('pedido 003: el usuario público nunca lleva «@» ni espacios (registro lo limpia; el perfil lo rechaza)', async () => {
+  // register: un «username» con @ se limpia, no se guarda tal cual
+  const { email, r } = await registrar({ username: 'ana@casa mia', nombre: 'Ana Mía' });
+  assert.equal(r.status, 201);
+  const { rows: [u] } = await pool.query('SELECT username FROM auth.users WHERE email = $1', [email]);
+  assert.doesNotMatch(u.username, /[@\s]/);
+  // PUT /profile: rechaza «@» y espacios; acepta un usuario válido
+  const token = (await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) })).json.token;
+  const poner = (username) => fetch(base + '/api/auth/profile', {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ username }),
+  });
+  for (const malo of ['a@b', 'con espacio', ' ', '@']) assert.equal((await poner(malo)).status, 400, malo);
+  assert.equal((await poner(`ok_${Date.now() % 100000}`)).status, 200);
+});
+
+t('A3: política única de duración del token: 30 días con «recordarme», 1 día sin él', async () => {
+  const jwt = require('jsonwebtoken');
+  const authService = require('../src/services/authService');
+  const user = { id: 1, email: 'x@anura.test', username: 'x', role: 'user', token_version: 0 };
+  const dias = (rememberMe) => { const d = jwt.decode(authService.createToken(user, rememberMe)); return Math.round((d.exp - d.iat) / 86400); };
+  assert.equal(dias(true), 30);
+  assert.equal(dias(false), 1);
+  assert.equal(dias(undefined), 1);
+});
+
 t('migración phase37: las cuentas que ya existían quedan verificadas (no se bloquea a nadie al desplegar)', async () => {
   await pool.query(`INSERT INTO auth.users (username, email, password_hash, is_verified) VALUES ('vieja1', 'vieja1@anura.test', 'x', FALSE)`);
   const sql = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../infrastructure/postgres/phase37.sql'), 'utf8');

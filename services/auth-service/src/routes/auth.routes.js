@@ -69,7 +69,7 @@ router.get('/google/callback', passport.authenticate('google', { session: false,
   console.log('✅ Google callback successful. User:', req.user.id, req.user.email, 'Role:', req.user.role);
 
   // Generar token JWT para el usuario autenticado (req.user)
-  const jwt = require('jsonwebtoken');
+  const authService = require('../services/authService');
   const config = require('../core/config');
 
   if (req.user.is_active === false) {
@@ -81,13 +81,9 @@ router.get('/google/callback', passport.authenticate('google', { session: false,
   }
 
   const isMobile = req.query.state === 'mobile';
-  // La app no tiene refresh token: el login de Google del teléfono dura lo mismo que
-  // "recordarme" en correo (30 días). La web sigue en 1 día.
-  const token = jwt.sign(
-    { id: req.user.id, email: req.user.email, username: req.user.username, role: req.user.role, tv: req.user.token_version ?? 0 },
-    config.jwtSecret,
-    { expiresIn: isMobile ? '30d' : '1d' }
-  );
+  // Política única de duración (authService.createToken): 30 días con «recordarme», 1 día sin él. La app no tiene
+  // refresh token, así que el teléfono entra siempre con «recordarme»; la web de Google queda en 1 día.
+  const token = authService.createToken(req.user, isMobile);
 
   const target = isMobile
     ? `${config.mobileAuthScheme}?token=${token}`

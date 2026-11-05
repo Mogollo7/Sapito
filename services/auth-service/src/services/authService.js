@@ -253,6 +253,10 @@ exports.getUserById = async (id) => {
 exports.updateProfile = async (userId, data) => {
   const { username, biography, profile_image, currentPassword, newPassword } = data;
   let { nombre } = data;
+  // El usuario público nunca lleva «@» ni espacios: así «Correo o usuario» (login y recuperación) distingue uno de otro.
+  if (username !== undefined && (typeof username !== 'string' || !username.trim() || /[@\s]/.test(username))) {
+    throw new ErrorApi(422, 'datos_invalidos', 'El usuario no puede tener «@» ni espacios.', { campo: 'username' });
+  }
   if (nombre !== undefined) {
     nombre = String(nombre ?? '').trim().slice(0, 80);
     if (!nombre) throw new ErrorApi(422, 'datos_invalidos', 'El nombre no puede quedar vacío.', { campo: 'nombre' });

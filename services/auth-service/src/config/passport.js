@@ -51,7 +51,10 @@ if (config.google.clientId && config.google.clientSecret) {
 
             if (!user) {
               // Si tampoco existe por email, creamos un nuevo usuario
-              const username = profile.displayName ? profile.displayName.replace(/\s+/g, '').toLowerCase() + '_' + Math.floor(Math.random() * 1000) : email.split('@')[0] + '_' + Math.floor(Math.random() * 10000);
+              // Sin «@» ni espacios: «Correo o usuario» distingue uno del otro por el «@».
+              const quitar = (s) => String(s).replace(/[@\s]+/g, '').toLowerCase();
+              const username = (profile.displayName ? quitar(profile.displayName) || 'observador' : quitar(email.split('@')[0]) || 'observador')
+                + '_' + Math.floor(Math.random() * (profile.displayName ? 1000 : 10000));
               const profile_image = profile.photos && profile.photos[0] ? profile.photos[0].value : null;
 
               user = await userRepository.createUser({
