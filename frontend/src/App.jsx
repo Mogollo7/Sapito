@@ -55,7 +55,7 @@ function OwnProfileRedirect() {
 
 // ── Login ────────────────────────────────────────────────────────
 function Login({ setToken }) {
-  const [email, setEmail]         = useState('')
+  const [identificador, setIdentificador] = useState('')
   const [password, setPassword]   = useState('')
   const [rememberMe, setRememberMe] = useState(false)
   const [error, setError]         = useState(null)
@@ -68,7 +68,7 @@ function Login({ setToken }) {
     setLoading(true)
     setError(null)
     try {
-      const data = await apiPost('/api/auth/login', { email, password, rememberMe }, { auth: false })
+      const data = await apiPost('/api/auth/login', { identificador, password, rememberMe }, { auth: false })
 
       localStorage.setItem('anura_token', data.token)
       setToken(data.token)
@@ -81,7 +81,7 @@ function Login({ setToken }) {
       const { codigo, detalle } = errorDe(err)
       // Contraseña bien pero correo sin confirmar: el servidor ya mandó un código nuevo.
       if (codigo === 'correo_sin_verificar') {
-        navigate('/verificar-correo', { state: { email, ...detalle } })
+        navigate('/verificar-correo', { state: { ...detalle } })
         return
       }
       setError(err.message)
@@ -109,7 +109,7 @@ function Login({ setToken }) {
         <div className="divider"><span>o usa tu email</span></div>
 
         <form onSubmit={handleLogin} className="auth-form">
-          <input type="email"    placeholder="Correo electrónico" required value={email}    onChange={e => setEmail(e.target.value)} />
+          <input type="text"     placeholder="Correo o usuario" required autoComplete="username" value={identificador} onChange={e => setIdentificador(e.target.value)} />
           <input type="password" placeholder="Contraseña"         required value={password} onChange={e => setPassword(e.target.value)} />
 
           <div className="auth-options">

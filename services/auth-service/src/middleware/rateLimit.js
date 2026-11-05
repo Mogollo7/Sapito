@@ -41,7 +41,8 @@ function ipDe(req) {
 function limitarIntentos(nombre) {
   return (req, res, next) => {
     const ip = ipDe(req);
-    const id = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 200) : '';
+    const crudo = req.body?.identificador ?? req.body?.email;
+    const id = typeof crudo === 'string' ? crudo.trim().toLowerCase().slice(0, 200) : '';
     const clavePorIp = `${nombre}:ip:${ip}`;
     const clavePorCuenta = id ? `${nombre}:cta:${ip}:${id}` : null;
 

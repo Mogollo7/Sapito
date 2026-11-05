@@ -78,8 +78,9 @@ async function estadoDeEnvios(userId, proposito) {
  * la cuenta, para no revelar que el correo existe; simplemente no se manda y se devuelve `{ enviado: false }`.
  */
 async function enviar({ req, user, proposito, estricto = true }) {
-  // Cinturón y tirantes: aunque un endpoint olvide filtrar, a una cuenta de Google nunca se le manda código.
-  if (user.auth_provider === 'google') return { enviado: false, reenviar_en_s: REENVIO_S, vence_en_s: VIDA_S };
+  // Cinturón y tirantes: una cuenta de Google ya viene verificada, así que nunca recibe código de verificar_correo
+  // (sí el de recuperar_contrasena: así crea su contraseña).
+  if (user.auth_provider === 'google' && proposito === 'verificar_correo') return { enviado: false, reenviar_en_s: REENVIO_S, vence_en_s: VIDA_S };
   const { esperaS, ultimaHora } = await estadoDeEnvios(user.id, proposito);
   if (esperaS > 0) {
     if (!estricto) return { enviado: false, reenviar_en_s: REENVIO_S, vence_en_s: VIDA_S };

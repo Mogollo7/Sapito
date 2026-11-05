@@ -15,6 +15,9 @@ router.get('/actividad', panelController.getActivitySeries);
 // GET /api/panel/accounts — cualquier cuenta del panel puede ver la lista (no editarla)
 router.get('/accounts', panelController.listAccounts);
 
+// GET /api/panel/accounts/buscar?q= — usuarios de ANURA por correo, para autocompletar el nombre al crear una cuenta
+router.get('/accounts/buscar', requirePanelAction('gestionarCuentas'), panelController.searchUsers);
+
 // POST /api/panel/accounts
 router.post('/accounts', requirePanelAction('gestionarCuentas'), panelController.createAccount);
 

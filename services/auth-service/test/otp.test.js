@@ -201,16 +201,15 @@ t('nombre con <script> y comillas se manda escapado a la plantilla', async () =>
   assert.equal(v.NOMBRE, '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;');
 });
 
-t('recuperar: correo inexistente → 200 igual y no sale correo; cuenta de Google → 200 y no sale correo', async () => {
+t('recuperar: correo o usuario inexistente → 200 igual y no sale correo', async () => {
   const n = buzon.length;
   const falso = await llamar('/api/auth/recuperar/solicitar', { email: 'no-existe@anura.test' });
   assert.equal(falso.status, 200);
   assert.deepEqual(falso.json, { reenviar_en_s: 45, vence_en_s: 600 });
-  await pool.query(`INSERT INTO auth.users (username, email, auth_provider, google_id, is_verified) VALUES ('goog1', 'goog1@anura.test', 'google', 'g-1', TRUE)`);
-  const g = await llamar('/api/auth/recuperar/solicitar', { email: 'goog1@anura.test' });
-  assert.equal(g.status, 200);
-  assert.deepEqual(g.json, falso.json);
+  const falsoUsuario = await llamar('/api/auth/recuperar/solicitar', { identificador: 'nadie_asi' });
+  assert.deepEqual(falsoUsuario.json, falso.json);
   assert.equal(buzon.length, n, 'no se mandó ningún código');
+  assert.equal((await llamar('/api/auth/recuperar/solicitar', {})).json.error.detalle.campo, 'identificador');
   // una cuenta real recibe el mismo 200 y sí recibe el correo
   const { email } = await registrar();
   await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) });
@@ -317,30 +316,81 @@ t('cambiar correo antes de verificar: pide contraseña, manda código al nuevo y
   assert.equal(otra.status, 401);
 });
 
-t('cuentas de Google: nada de códigos ni verificación; el login con contraseña dice «entra con Google»', async () => {
-  // incluso una fila de Google marcada sin verificar (no debería existir) jamás recibe un código
-  await pool.query(`INSERT INTO auth.users (username, email, password_hash, auth_provider, google_id, is_verified)
-    VALUES ('goog2', 'goog2@anura.test', '$2a$10$abcdefghijklmnopqrstuuOoQ8x1k8iJz1u0fS0r5v8m0p0p0p0p0', 'google', 'g-2', FALSE)`);
+t('cuenta de Google: no usa verificar_correo; sin contraseña el login dice «entraste con Google»; con recuperar crea la contraseña y entra por las dos vías', async () => {
+  // alta de Google: createUser sin password_hash → contraseña aleatoria, password_definida = false, verificada
+  const repo = require('../src/repositories/userRepository');
+  const g = await repo.createUser({ username: 'Goog_Ana', email: 'goog2@anura.test', auth_provider: 'google', google_id: 'g-2', is_verified: true });
+  assert.equal(g.password_definida, false);
+  assert.equal(g.is_verified, true);
   const n = buzon.length;
-  const login = await llamar('/api/auth/login', { email: 'goog2@anura.test', password: 'lo-que-sea-123' });
-  assert.equal(login.status, 401);
-  assert.equal(login.json.error.codigo, 'cuenta_de_google');
-  const re = await llamar('/api/auth/reenviar-codigo', { email: 'goog2@anura.test', proposito: 'verificar_correo' });
-  assert.equal(re.status, 200);
-  const ver = await llamar('/api/auth/verificar-correo', { email: 'goog2@anura.test', codigo: '123456' });
-  assert.equal(ver.status, 400);
-  const cam = await llamar('/api/auth/cambiar-correo-pendiente', { email_actual: 'goog2@anura.test', password: 'x', email_nuevo: 'otro2@anura.test' });
-  assert.equal(cam.status, 401);
-  const rec = await llamar('/api/auth/recuperar/verificar', { email: 'goog2@anura.test', codigo: '123456' });
-  assert.equal(rec.status, 400);
-  assert.equal(buzon.length, n, 'no salió ningún correo');
-  assert.equal((await pool.query(`SELECT 1 FROM auth.codigos c JOIN auth.users u ON u.id = c.user_id WHERE u.email = 'goog2@anura.test'`)).rowCount, 0);
+
+  // verificar_correo no aplica a Google
+  assert.equal((await llamar('/api/auth/reenviar-codigo', { email: 'goog2@anura.test', proposito: 'verificar_correo' })).status, 200);
+  assert.equal((await llamar('/api/auth/verificar-correo', { email: 'goog2@anura.test', codigo: '123456' })).status, 400);
+  assert.equal((await llamar('/api/auth/cambiar-correo-pendiente', { email_actual: 'goog2@anura.test', password: 'x', email_nuevo: 'otro2@anura.test' })).status, 401);
+  assert.equal(buzon.length, n, 'no salió ningún correo de verificación');
+
+  // login con contraseña, por correo o por usuario: 401 cuenta_de_google con el mensaje pedido
+  for (const id of ['goog2@anura.test', 'goog_ana', ' GOOG_ANA ']) {
+    const l = await llamar('/api/auth/login', { identificador: id, password: 'lo-que-sea-123' });
+    assert.equal(l.status, 401, id);
+    assert.equal(l.json.error.codigo, 'cuenta_de_google');
+    assert.equal(l.json.error.mensaje, 'Entraste con Google. Usa «¿Olvidaste tu contraseña?» para crear una contraseña.');
+  }
+
+  // recuperar escribiendo el USUARIO: el código va al correo de la cuenta y la respuesta no lo revela
+  const sol = await llamar('/api/auth/recuperar/solicitar', { identificador: 'Goog_Ana' });
+  assert.equal(sol.status, 200);
+  assert.deepEqual(sol.json, { reenviar_en_s: 45, vence_en_s: 600 });
+  assert.equal(buzon.at(-1).to, 'goog2@anura.test');
+  const v = await llamar('/api/auth/recuperar/verificar', { identificador: 'goog_ana', codigo: ultimoCodigo('goog2@anura.test') });
+  assert.equal(v.status, 200);
+  const nueva = await llamar('/api/auth/recuperar/nueva', { token_cambio: v.json.token_cambio, password_nueva: 'Mi-clave-google-9' });
+  assert.equal(nueva.status, 200);
+
+  // desde ahora entra por correo y por usuario con la contraseña, y Google sigue funcionando (sigue siendo la misma cuenta)
+  for (const id of ['goog2@anura.test', 'Goog_Ana']) {
+    const ok = await llamar('/api/auth/login', { identificador: id, password: 'Mi-clave-google-9' });
+    assert.equal(ok.status, 200, id);
+    assert.equal(ok.json.user.password_definida, true);
+  }
+  assert.equal((await llamar('/api/auth/login', { identificador: 'goog2@anura.test', password: 'otra' })).json.error.codigo, 'credenciales_incorrectas');
+  const despues = await repo.findByEmail('goog2@anura.test');
+  assert.equal(despues.auth_provider, 'google');
+  assert.equal(despues.google_id, 'g-2');
+});
+
+t('login con usuario o correo + contraseña (cuenta normal); sin identificador ni email → 422', async () => {
+  const { email } = await registrar({ username: 'Laura_Prueba' });
+  await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) });
+  const usuario = (await pool.query('SELECT username FROM auth.users WHERE email = $1', [email])).rows[0].username;
+  assert.ok(!usuario.includes('@'));
+  for (const id of [email, usuario, usuario.toUpperCase(), ` ${email.toUpperCase()} `]) {
+    assert.equal((await llamar('/api/auth/login', { identificador: id, password: 'clave1234' })).status, 200, id);
+  }
+  assert.equal((await llamar('/api/auth/login', { email: usuario, password: 'clave1234' })).status, 200, 'compatibilidad: `email` con un usuario');
+  assert.equal((await llamar('/api/auth/login', { identificador: 'no_existe', password: 'clave1234' })).json.error.codigo, 'credenciales_incorrectas');
+  const sin = await llamar('/api/auth/login', { password: 'clave1234' });
+  assert.equal(sin.status, 422);
+  assert.equal(sin.json.error.detalle.campo, 'identificador');
+});
+
+t('login por usuario con el correo sin verificar → 403 que incluye el correo para abrir la pantalla de código', async () => {
+  const { email } = await registrar();
+  const usuario = (await pool.query('SELECT username FROM auth.users WHERE email = $1', [email])).rows[0].username;
+  await pool.query(`UPDATE auth.codigos SET ultimo_envio_en = NOW() - interval '60 seconds', creado_en = NOW() - interval '60 seconds'
+    WHERE user_id = (SELECT id FROM auth.users WHERE email = $1)`, [email]);
+  const l = await llamar('/api/auth/login', { identificador: usuario, password: 'clave1234' });
+  assert.equal(l.status, 403);
+  assert.equal(l.json.error.codigo, 'correo_sin_verificar');
+  assert.equal(l.json.error.detalle.email, email);
 });
 
 t('migración phase37: las cuentas que ya existían quedan verificadas (no se bloquea a nadie al desplegar)', async () => {
   await pool.query(`INSERT INTO auth.users (username, email, password_hash, is_verified) VALUES ('vieja1', 'vieja1@anura.test', 'x', FALSE)`);
   const sql = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../infrastructure/postgres/phase37.sql'), 'utf8');
   await pool.query(sql); // idempotente: correrla otra vez no falla
+  await pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../infrastructure/postgres/phase38.sql'), 'utf8'));
   const { rows: [u] } = await pool.query(`SELECT is_verified, correo_verificado_en FROM auth.users WHERE email = 'vieja1@anura.test'`);
   assert.equal(u.is_verified, true);
   assert.ok(u.correo_verificado_en);

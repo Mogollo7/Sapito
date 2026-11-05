@@ -20,7 +20,7 @@ exports.getActivitySeries = async (req, res) => {
       pool.query(`
         SELECT TO_CHAR(DATE(created_at), 'YYYY-MM-DD') as date, COUNT(*)::int as count
         FROM observations.observations
-        WHERE created_at >= $1
+        WHERE created_at >= $1 AND is_private IS NOT TRUE
         GROUP BY DATE(created_at)
       `, [startIso]),
       pool.query(`
@@ -32,7 +32,7 @@ exports.getActivitySeries = async (req, res) => {
       pool.query(`
         SELECT TO_CHAR(d.date, 'YYYY-MM-DD') as date, COUNT(DISTINCT d.user_id)::int as count
         FROM (
-          SELECT DATE(created_at) as date, user_id FROM observations.observations WHERE created_at >= $1
+          SELECT DATE(created_at) as date, user_id FROM observations.observations WHERE created_at >= $1 AND is_private IS NOT TRUE
           UNION
           SELECT DATE(created_at) as date, id as user_id FROM auth.users WHERE created_at >= $1
         ) d
@@ -41,7 +41,7 @@ exports.getActivitySeries = async (req, res) => {
       pool.query(`
         SELECT TO_CHAR(DATE(COALESCE(recorded_at, created_at)), 'YYYY-MM-DD') as date, COUNT(*)::int as count
         FROM observations.observations
-        WHERE status != 'draft' AND created_at >= $1
+        WHERE status != 'draft' AND is_private IS NOT TRUE AND created_at >= $1
         GROUP BY DATE(COALESCE(recorded_at, created_at))
       `, [startIso]),
       pool.query(`
@@ -60,7 +60,7 @@ exports.getActivitySeries = async (req, res) => {
         JOIN auth.users u ON u.id = o.user_id
         LEFT JOIN ai.predictions p ON p.observation_id = o.id
         LEFT JOIN dataset.especie_publica ep ON lower(replace(p.top_class, '_', ' ')) = lower(ep.nombre_cientifico)
-        WHERE o.lat IS NOT NULL AND o.lon IS NOT NULL
+        WHERE o.lat IS NOT NULL AND o.lon IS NOT NULL AND o.is_private IS NOT TRUE
         ORDER BY o.created_at DESC
         LIMIT 1000
       `),
@@ -134,6 +134,15 @@ exports.getMe = async (req, res) => {
 exports.listAccounts = async (req, res) => {
   const accounts = await panelService.list();
   res.json({ accounts: accounts.map((a) => a.toJSON()) });
+};
+
+exports.searchUsers = async (req, res) => {
+  try {
+    res.json({ usuarios: await panelService.searchUsers(req.query.q) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'No se pudo buscar usuarios' });
+  }
 };
 
 exports.createAccount = async (req, res) => {

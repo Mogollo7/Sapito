@@ -27,13 +27,13 @@ export default function RecuperarContrasena() {
   }
 
   const solicitar = (e) => { e?.preventDefault(); return llamar(async () => {
-    const r = await apiPost('/api/auth/recuperar/solicitar', { email }, { auth: false })
+    const r = await apiPost('/api/auth/recuperar/solicitar', { identificador: email }, { auth: false })
     empezar(r.reenviar_en_s); setPaso('codigo')
-    setAviso('Si hay una cuenta con ese correo, te mandamos un código. Si entraste con Google, cambia la contraseña desde tu cuenta de Google.')
+    setAviso('Si hay una cuenta con ese dato, te mandamos un código al correo de la cuenta.')
   }) }
 
   const verificar = (e) => { e.preventDefault(); return llamar(async () => {
-    const r = await apiPost('/api/auth/recuperar/verificar', { email, codigo }, { auth: false })
+    const r = await apiPost('/api/auth/recuperar/verificar', { identificador: email, codigo }, { auth: false })
     setTokenCambio(r.token_cambio); setPaso('nueva')
   }) }
 
@@ -47,16 +47,16 @@ export default function RecuperarContrasena() {
       <div className="auth-card card">
         {paso === 'correo' && (<>
           <h1>🔑 Recupera tu contraseña</h1>
-          <p className="subtitle">Escribe tu correo y te mandamos un código de 6 dígitos.</p>
+          <p className="subtitle">Escribe tu correo o tu usuario y te mandamos un código de 6 dígitos al correo de tu cuenta. Si entraste con Google, así creas tu contraseña.</p>
           <form onSubmit={solicitar} className="auth-form">
-            <input type="email" placeholder="Correo electrónico" required autoFocus value={email} onChange={e => setEmail(e.target.value)} />
+            <input type="text" placeholder="Correo o usuario" required autoFocus autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} />
             <button type="submit" className="btn-primary" disabled={loading}>{loading ? 'Enviando...' : 'Enviar código'}</button>
           </form>
         </>)}
 
         {paso === 'codigo' && (<>
           <h1>📧 Revisa tu correo</h1>
-          <p className="subtitle">Escribe el código que enviamos a {email}. Vence en 10 minutos.</p>
+          <p className="subtitle">Escribe el código que enviamos al correo de tu cuenta. Vence en 10 minutos.</p>
           <form onSubmit={verificar} className="auth-form">
             <input className="codigo-input" type="text" inputMode="numeric" autoComplete="one-time-code" placeholder="000 000"
               maxLength={7} required autoFocus value={codigo} onChange={e => setCodigo(e.target.value.replace(/[^\d ]/g, ''))} />

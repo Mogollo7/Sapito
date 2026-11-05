@@ -16,6 +16,12 @@ exports.findByUsername = async (username) => {
   return result.rows[0] ? new User(result.rows[0]) : null;
 };
 
+/** Usuario público sin distinguir mayúsculas (un usuario nunca lleva '@', así se distingue de un correo). */
+exports.findByUsernameInsensitive = async (username) => {
+  const result = await pool.query('SELECT * FROM auth.users WHERE lower(username) = lower($1) LIMIT 1', [username]);
+  return result.rows[0] ? new User(result.rows[0]) : null;
+};
+
 exports.findByGoogleId = async (googleId) => {
   const query = 'SELECT * FROM auth.users WHERE google_id = $1';
   const result = await pool.query(query, [googleId]);
@@ -39,8 +45,8 @@ exports.createUser = async (userData) => {
   const query = `
     INSERT INTO auth.users
       (username, email, password_hash, auth_provider, google_id, profile_image, biography, role,
-       nombre, uso, is_verified, correo_verificado_en, terminos_version, terminos_aceptados_en)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $11 THEN NOW() END, $12, CASE WHEN $12::text IS NOT NULL THEN NOW() END)
+       password_definida, nombre, uso, is_verified, correo_verificado_en, terminos_version, terminos_aceptados_en)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CASE WHEN $12 THEN NOW() END, $13, CASE WHEN $13::text IS NOT NULL THEN NOW() END)
     RETURNING *
   `;
   const values = [
@@ -52,6 +58,7 @@ exports.createUser = async (userData) => {
     userData.profile_image || null,
     userData.biography || null,
     userData.role || 'user',
+    !!userData.password_hash, // sin password_hash (alta con Google) la contraseña aleatoria no cuenta como definida
     userData.nombre || null,
     userData.uso || null,
     userData.is_verified === true, // las cuentas de correo nacen sin verificar; las de Google, verificadas
@@ -80,7 +87,7 @@ exports.cambiarCorreoPendiente = async (userId, email) => {
 /** Nueva contraseña + sube token_version: los JWT emitidos antes dejan de valer. */
 exports.cambiarPasswordYRevocar = async (userId, passwordHash) => {
   const { rows } = await pool.query(
-    `UPDATE auth.users SET password_hash = $1, token_version = token_version + 1, updated_at = NOW() WHERE id = $2 RETURNING *`,
+    `UPDATE auth.users SET password_hash = $1, password_definida = TRUE, token_version = token_version + 1, updated_at = NOW() WHERE id = $2 RETURNING *`,
     [passwordHash, userId]);
   return rows[0] ? new User(rows[0]) : null;
 };

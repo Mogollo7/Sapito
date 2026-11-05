@@ -61,3 +61,17 @@ exports.remove = async (id) => {
   );
   return result.rows[0] ? new PanelAccount(result.rows[0]) : null;
 };
+
+/** Cuentas de ANURA cuyo correo empieza por el texto escrito (para autocompletar al crear una cuenta del panel). */
+exports.searchUsersByEmail = async (q) => {
+  const prefijo = q.replace(/[\\%_]/g, '\\$&');
+  const result = await pool.query(
+    `SELECT u.id, u.username, u.email,
+            EXISTS (SELECT 1 FROM auth.panel_accounts pa WHERE pa.user_id = u.id OR lower(pa.email) = lower(u.email)) AS en_panel
+     FROM auth.users u
+     WHERE u.email ILIKE $1 || '%'
+     ORDER BY u.email LIMIT 6`,
+    [prefijo]
+  );
+  return result.rows;
+};

@@ -11,6 +11,7 @@ class User {
     this.role = row.role;
     this.is_verified = row.is_verified;
     this.is_active = row.is_active;
+    this.password_definida = row.password_definida !== false;
     this.nombre = row.nombre;
     this.uso = row.uso;
     this.token_version = row.token_version ?? 0;
@@ -25,6 +26,7 @@ class User {
       id: this.id,
       username: this.username,
       nombre: this.nombre,
+      password_definida: this.password_definida,
       uso: this.uso,
       email: this.email,
       auth_provider: this.auth_provider,

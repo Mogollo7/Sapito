@@ -20,6 +20,21 @@ exports.createToken = createToken;
 // Las cuentas de Google no usan nada de esto: Google ya comprobó el correo y no tienen contraseña propia
 // (createUser les guarda una al azar solo para cumplir el NOT NULL). Ningún endpoint de códigos les manda correo.
 const usaGoogle = (u) => !!u && u.auth_provider === 'google';
+// Cuenta de Google que todavía no creó su contraseña: solo entra con Google (o la crea con «¿Olvidaste tu contraseña?»).
+const sinContrasena = (u) => !!u && (u.password_definida === false || !u.password_hash);
+
+/** Correo o usuario público (pedido 003): con '@' es correo; si no, usuario. Sin distinguir mayúsculas ni espacios al borde. */
+async function buscarPorIdentificador(valor) {
+  if (typeof valor !== 'string' || !valor.trim()) return null;
+  const v = valor.trim();
+  return v.includes('@') ? userRepository.findByEmail(v) : userRepository.findByUsernameInsensitive(v);
+}
+/** `identificador` (nuevo) o `email` (compatibilidad); 422 si no viene ninguno. */
+function leerIdentificador(data) {
+  const v = data?.identificador ?? data?.email;
+  if (typeof v !== 'string' || !v.trim()) throw new ErrorApi(422, 'datos_invalidos', 'Escribe tu correo o tu usuario.', { campo: 'identificador' });
+  return v;
+}
 
 const USOS = ['curiosidad', 'estudio'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -93,17 +108,17 @@ const respuestaDeSesion = async (user, rememberMe) => {
 };
 
 exports.login = async (data, req) => {
-  const { email, password, rememberMe } = data;
-
-  if (!email || !password) {
-    throw new ErrorApi(400, 'datos_invalidos', 'Escribe tu correo y tu contraseña.');
-  }
+  const { password, rememberMe } = data;
+  if (typeof password !== 'string' || !password) throw new ErrorApi(400, 'datos_invalidos', 'Escribe tu usuario o correo y tu contraseña.');
+  const identificador = leerIdentificador(data);
 
   // Mismo mensaje si el correo no existe o la contraseña no coincide: no revela qué correos
   // tienen cuenta.
-  const user = await userRepository.findByEmail(email);
+  const user = await buscarPorIdentificador(identificador);
   if (!user) throw new ErrorApi(401, 'credenciales_incorrectas', 'El correo o la contraseña no coinciden.');
-  if (usaGoogle(user) || !user.password_hash) throw new ErrorApi(401, 'cuenta_de_google', 'Esta cuenta entra con Google. Usa «Continuar con Google».');
+  if (sinContrasena(user)) {
+    throw new ErrorApi(401, 'cuenta_de_google', 'Entraste con Google. Usa «¿Olvidaste tu contraseña?» para crear una contraseña.');
+  }
   if (!bcrypt.compareSync(password, user.password_hash)) {
     throw new ErrorApi(401, 'credenciales_incorrectas', 'El correo o la contraseña no coinciden.');
   }
@@ -122,7 +137,7 @@ exports.login = async (data, req) => {
       reenviar = err.detalle?.reintentar_en_s ?? reenviar;
     }
     throw new ErrorApi(403, 'correo_sin_verificar', 'Confirma tu correo para entrar. Te mandamos un código.',
-      { correo_enmascarado: codigos.enmascarar(user.email), reenviar_en_s: reenviar, vence_en_s: codigos.CONSTANTES.VIDA_S });
+      { email: user.email, correo_enmascarado: codigos.enmascarar(user.email), reenviar_en_s: reenviar, vence_en_s: codigos.CONSTANTES.VIDA_S });
   }
 
   return { message: 'Te has logueado correctamente', ...(await respuestaDeSesion(user, rememberMe)) };
@@ -139,13 +154,13 @@ exports.verificarCorreo = async ({ email, codigo }) => {
 };
 
 /** POST /reenviar-codigo — propósito verificar_correo o recuperar_contrasena. */
-exports.reenviarCodigo = async ({ email, proposito }, req) => {
+exports.reenviarCodigo = async ({ email, identificador, proposito }, req) => {
   if (!['verificar_correo', 'recuperar_contrasena'].includes(proposito)) {
     throw new ErrorApi(422, 'datos_invalidos', 'El propósito del código no es válido.', { campo: 'proposito' });
   }
   const generico = { reenviar_en_s: codigos.CONSTANTES.REENVIO_S, vence_en_s: codigos.CONSTANTES.VIDA_S };
+  if (proposito === 'recuperar_contrasena') return exports.recuperarSolicitar({ email, identificador }, req);
   const user = typeof email === 'string' ? await userRepository.findByEmail(email.trim()) : null;
-  if (proposito === 'recuperar_contrasena') return exports.recuperarSolicitar({ email }, req);
   // Cuenta inexistente o ya verificada: 200 igual, sin mandar nada (no se filtran cuentas).
   if (!user || usaGoogle(user) || user.is_verified === true) return generico;
   const envio = await codigos.enviar({ req, user, proposito });
@@ -172,21 +187,22 @@ exports.cambiarCorreoPendiente = async ({ email_actual, password, email_nuevo },
   return { correo_enmascarado: codigos.enmascarar(nuevo), reenviar_en_s: envio.reenviar_en_s, vence_en_s: envio.vence_en_s };
 };
 
-/** POST /recuperar/solicitar — siempre 200 con la misma forma, exista o no la cuenta. */
-exports.recuperarSolicitar = async ({ email }, req) => {
+/** POST /recuperar/solicitar — siempre 200 con la misma forma, exista o no la cuenta (correo o usuario). */
+exports.recuperarSolicitar = async (data, req) => {
   const generico = { reenviar_en_s: codigos.CONSTANTES.REENVIO_S, vence_en_s: codigos.CONSTANTES.VIDA_S };
-  if (typeof email !== 'string' || !email.trim()) throw new ErrorApi(422, 'datos_invalidos', 'Escribe tu correo.', { campo: 'email' });
-  const user = await userRepository.findByEmail(email.trim());
-  // Cuenta de Google (o sin contraseña) o suspendida: no se manda código.
-  if (!user || usaGoogle(user) || !user.password_hash || user.is_active === false) return generico;
+  const user = await buscarPorIdentificador(leerIdentificador(data));
+  // Cuentas de correo Y de Google (esta crea así su contraseña); solo se salta cuenta inexistente o suspendida. Siempre el
+  // mismo 200 y sin devolver el correo: no se revela si el usuario existe.
+  if (!user || user.is_active === false) return generico;
   await codigos.enviar({ req, user, proposito: 'recuperar_contrasena', estricto: false });
   return generico;
 };
 
 /** POST /recuperar/verificar — devuelve el token_cambio de un solo uso. */
-exports.recuperarVerificar = async ({ email, codigo }) => {
-  const user = typeof email === 'string' ? await userRepository.findByEmail(email.trim()) : null;
-  const valido = user && user.password_hash && !usaGoogle(user) && user.is_active !== false ? user : null;
+exports.recuperarVerificar = async (data) => {
+  const { codigo } = data;
+  const user = await buscarPorIdentificador(leerIdentificador(data));
+  const valido = user && user.is_active !== false ? user : null;
   await codigos.verificar({ user: valido, proposito: 'recuperar_contrasena', codigo });
   return { token_cambio: await codigos.emitirTokenCambio(valido.id) };
 };
@@ -200,7 +216,7 @@ exports.recuperarNueva = async ({ token_cambio, password_nueva }) => {
   const userId = await codigos.usuarioDeTokenCambio(token_cambio);
   if (!userId) throw venció();
   const user = await userRepository.findById(userId);
-  if (user.password_hash && bcrypt.compareSync(password_nueva, user.password_hash)) {
+  if (!sinContrasena(user) && bcrypt.compareSync(password_nueva, user.password_hash)) {
     throw new ErrorApi(422, 'contrasena_debil', 'La contraseña nueva no puede ser igual a la actual.');
   }
   // Se gasta en una sola sentencia: dos peticiones con el mismo token no cambian la contraseña dos veces.

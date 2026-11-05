@@ -53,9 +53,29 @@ exports.getMe = async (jwtUser) => {
 
 exports.list = () => panelAccountRepository.list();
 
-exports.create = async ({ name, email, template }, actor) => {
+exports.searchUsers = async (q) => {
+  const texto = String(q || '').trim();
+  if (texto.length < 2) return [];
+  return panelAccountRepository.searchUsersByEmail(texto);
+};
+
+/** Parte de la plantilla y aplica los permisos que eligió quien crea la cuenta (solo acciones conocidas, solo booleanos). */
+function resolvePermissions(template, custom) {
+  const permissions = { ...ROLE_TEMPLATES[template] };
+  if (custom === undefined || custom === null) return permissions;
+  if (typeof custom !== 'object' || Array.isArray(custom)) throw new Error('Permisos inválidos');
+  for (const [action, value] of Object.entries(custom)) {
+    if (!PANEL_ACTIONS.includes(action)) throw new Error(`Acción desconocida: ${action}`);
+    if (typeof value !== 'boolean') throw new Error('Cada permiso debe ser verdadero o falso');
+    permissions[action] = value;
+  }
+  return permissions;
+}
+
+exports.create = async ({ name, email, template, permissions: custom }, actor) => {
   if (!name || !email) throw new Error('Nombre y correo son obligatorios');
   if (!ROLE_TEMPLATES[template]) throw new Error('Plantilla inválida');
+  const permissions = resolvePermissions(template, custom);
   if (await panelAccountRepository.findByEmail(email)) throw new Error('Ya existe una cuenta del panel con ese correo');
 
   // Si la persona ya tiene cuenta en ANURA, la cuenta del panel nace atada a ella: nadie más puede
@@ -64,7 +84,7 @@ exports.create = async ({ name, email, template }, actor) => {
   const account = await panelAccountRepository.create({
     name,
     email,
-    permissions: ROLE_TEMPLATES[template],
+    permissions,
     createdBy: actor.id,
     userId,
   });
@@ -73,7 +93,7 @@ exports.create = async ({ name, email, template }, actor) => {
     action: 'panel_account.create',
     targetType: 'panel_account',
     targetId: account.id,
-    metadata: { name, email, template },
+    metadata: { name, email, template, permissions },
   });
   return account;
 };
