@@ -92,13 +92,20 @@ exports.cambiarPasswordYRevocar = async (userId, passwordHash) => {
   return rows[0] ? new User(rows[0]) : null;
 };
 
+/** Rellena `nombre` solo si está vacío (cuentas anteriores a la columna, o Google en su primer ingreso). */
+exports.rellenarNombreSiVacio = async (userId, nombre) => {
+  const { rows } = await pool.query(
+    `UPDATE auth.users SET nombre = $2, updated_at = NOW() WHERE id = $1 AND (nombre IS NULL OR btrim(nombre) = '') RETURNING *`, [userId, nombre]);
+  return rows[0] ? new User(rows[0]) : null;
+};
+
 exports.updatePassword = async (userId, passwordHash) => {
   const query = 'UPDATE auth.users SET password_hash = $1, updated_at = NOW() WHERE id = $2';
   await pool.query(query, [passwordHash, userId]);
 };
 
 exports.updateProfile = async (userId, fields) => {
-  const allowed = ['username', 'biography', 'profile_image', 'profile_image_blob'];
+  const allowed = ['username', 'nombre', 'biography', 'profile_image', 'profile_image_blob'];
   const updates = [];
   const values  = [];
   let idx = 1;

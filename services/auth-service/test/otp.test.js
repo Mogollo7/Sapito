@@ -431,6 +431,26 @@ t('pedido 002: cambiar la contraseña desde el perfil cierra las otras sesiones 
   assert.equal((await llamar('/api/auth/me', null, { token: cuerpo.token, metodo: 'GET' })).status, 200, 'el token nuevo sigue dentro');
 });
 
+t('pedido 005: login y verificar-correo traen user.nombre; el perfil lo cambia; sin nombre vacío', async () => {
+  const { email } = await registrar({ nombre: 'Laura Gómez' });
+  const v = await llamar('/api/auth/verificar-correo', { email, codigo: ultimoCodigo(email) });
+  assert.equal(v.json.user.nombre, 'Laura Gómez');
+  const l = await llamar('/api/auth/login', { identificador: email, password: 'clave1234' });
+  assert.equal(l.json.user.nombre, 'Laura Gómez');
+  const put = (cuerpo) => fetch(base + '/api/auth/profile', { method: 'PUT', headers: { authorization: `Bearer ${l.json.token}`, 'content-type': 'application/json' }, body: JSON.stringify(cuerpo) });
+  const ok = await put({ nombre: '  Laura M. Gómez  ' });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).user.nombre, 'Laura M. Gómez');
+  assert.equal((await put({ nombre: '   ' })).status, 400, 'nombre vacío no se guarda');
+  // cuenta anterior a la columna: nombre null (la app muestra el usuario)
+  await pool.query("UPDATE auth.users SET nombre = NULL WHERE email = $1", [email]);
+  assert.equal((await llamar('/api/auth/login', { identificador: email, password: 'clave1234' })).json.user.nombre, null);
+  const repo = require('../src/repositories/userRepository');
+  const u = await repo.findByEmail(email);
+  assert.equal((await repo.rellenarNombreSiVacio(u.id, 'Nombre de Google')).nombre, 'Nombre de Google');
+  assert.equal(await repo.rellenarNombreSiVacio(u.id, 'Otro'), null, 'no pisa un nombre existente');
+});
+
 t('migración phase37: las cuentas que ya existían quedan verificadas (no se bloquea a nadie al desplegar)', async () => {
   await pool.query(`INSERT INTO auth.users (username, email, password_hash, is_verified) VALUES ('vieja1', 'vieja1@anura.test', 'x', FALSE)`);
   const sql = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../infrastructure/postgres/phase37.sql'), 'utf8');

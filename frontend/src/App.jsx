@@ -137,6 +137,7 @@ function Login({ setToken }) {
 
 // ── Register ─────────────────────────────────────────────────────
 function Register() {
+  const [nombre, setNombre]     = useState('')
   const [username, setUsername] = useState('')
   const [email, setEmail]       = useState('')
   const [password, setPassword] = useState('')
@@ -152,7 +153,7 @@ function Register() {
     try {
       // El registro ya no da sesión: el servidor manda un código al correo y hay que confirmarlo.
       const r = await apiPost('/api/auth/register', {
-        nombre: username.trim() || undefined, username: username.trim() || undefined,
+        nombre: nombre.trim(), username: username.trim() || undefined,
         email, password, terminos_version: TERMINOS_VERSION,
       }, { auth: false })
       navigate('/verificar-correo', {
@@ -179,6 +180,7 @@ function Register() {
         <div className="divider"><span>o usa tu email</span></div>
 
         <form onSubmit={handleRegister} className="auth-form">
+          <input type="text"     placeholder="Nombre completo" required maxLength={80} value={nombre} onChange={e => setNombre(e.target.value)} />
           <input type="text"     placeholder="Nombre de usuario (opcional)" value={username} onChange={e => setUsername(e.target.value)} />
           <input type="email"    placeholder="Correo electrónico" required   value={email}    onChange={e => setEmail(e.target.value)} />
           <input type="password" placeholder="Contraseña (mínimo 8 caracteres)" required minLength={8} value={password} onChange={e => setPassword(e.target.value)} />

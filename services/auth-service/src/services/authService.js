@@ -252,6 +252,11 @@ exports.getUserById = async (id) => {
 
 exports.updateProfile = async (userId, data) => {
   const { username, biography, profile_image, currentPassword, newPassword } = data;
+  let { nombre } = data;
+  if (nombre !== undefined) {
+    nombre = String(nombre ?? '').trim().slice(0, 80);
+    if (!nombre) throw new ErrorApi(422, 'datos_invalidos', 'El nombre no puede quedar vacío.', { campo: 'nombre' });
+  }
 
   // 1. Validar contraseña si se quiere cambiar
   if (newPassword) {
@@ -270,6 +275,7 @@ exports.updateProfile = async (userId, data) => {
   // 2. Actualizar otros campos
   const updatedUser = await userRepository.updateProfile(userId, {
     username,
+    nombre,
     biography,
     profile_image: data.profile_image,
     profile_image_blob: data.profile_image_blob

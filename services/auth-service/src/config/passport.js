@@ -60,6 +60,7 @@ if (config.google.clientId && config.google.clientSecret) {
                 auth_provider: 'google',
                 google_id: profile.id,
                 profile_image,
+                nombre: (profile.displayName || '').trim().slice(0, 80) || null, // nombre de Google en el primer ingreso
                 role: 'user',
                 is_verified: true // Google ya comprobó el correo
               });
@@ -68,6 +69,10 @@ if (config.google.clientId && config.google.clientSecret) {
               if (user.is_verified !== true) user = (await userRepository.marcarVerificado(user.id)) || user;
             }
           }
+
+          // Cuenta existente sin nombre (anterior a la columna): se rellena con el de Google; si ya tiene, no se pisa.
+          const nombreGoogle = (profile.displayName || '').trim().slice(0, 80);
+          if (!user.nombre && nombreGoogle) user = (await userRepository.rellenarNombreSiVacio(user.id, nombreGoogle)) || user;
 
           return done(null, user);
         } catch (err) {
